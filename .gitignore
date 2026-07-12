@@ -1,0 +1,13 @@
+# all keys
+*.key
+
+# signature and partition
+*.bin
+
+# unlock output
+/unlock-output
+
+# test file
+*test*
+*.json
+README.txt

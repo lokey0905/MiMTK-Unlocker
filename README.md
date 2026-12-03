@@ -1,122 +1,248 @@
-# Xiaomi / MTK 開發裝置 Bootloader Unlocker
+# MiMTK-Unlocker
 
-此專案是針對**自行持有的開發裝置**所製作的最小化解鎖工具。
+用自己的 RSA 金鑰解鎖 Xiaomi／MTK 裝置的 Bootloader。
 
-## 適用範圍
+做法是用 [lkpatcher](tools/lkpatcher) 把 Stock LK 裡的 OEM Unlock 公鑰換成
+你自己的，並繞過 cert2 驗證；透過 BROM／Preloader 或 temp root `dd` 把修改後
+的 LK 寫進裝置，再用你的私鑰簽 Token，走正常的 `fastboot oem unlock`。
 
-本工具只有在下列條件全部成立時才能使用：
+## 準備
 
-1. 裝置、測試權限與相關金鑰均由操作者合法持有。
-2. 裝置的 LK／Bootloader 內已燒錄或整合操作者自行持有的 RSA 公鑰。
-3. 目錄內的 `private.key` 是該 LK 公鑰所對應的 2048-bit RSA 私鑰。
-4. 裝置支援以下專案專用流程：
-
-```text
-fastboot oem get_token
-fastboot stage signature.bin
-fastboot oem unlock
-```
-
-這不是小米官方解鎖工具，也不適用於一般市售裝置、未修改的原廠 LK、他人裝置或不具備對應私鑰的設備。私鑰與 LK 公鑰不匹配時，簽章不會被裝置接受。
-
-## 重要風險
-
-Bootloader 解鎖通常會清除 `userdata`，並可能影響 OTA、DRM、裝置完整性驗證、安全功能與保固狀態。執行前應備份資料，準備原廠映像、救磚方式及穩定的 USB 連線。
-
-## 系統需求
-
-- Windows 10／11
-- Python 3
-- Android Platform Tools 的 `fastboot.exe`
-- 對應開發裝置 LK 公鑰的 `private.key`
-
-Python 依賴：
-
-```text
-cryptography>=42.0
-```
-
-## 目錄結構
-
-```text
-xiaomi-unlock/
-├─ xiaomi_unlock_min.py
-├─ run_unlock_min.bat
-├─ install_dependencies.bat
-├─ requirements.txt
-├─ README.md
-├─ private.key
-└─ fastboot.exe              # 可省略，若 fastboot 已加入 PATH
-```
-
-`private.key` 不應提交到公開 Git 儲存庫，也不應分享給不受信任的人員。
+- Windows 10 以上 + Python 3.10 以上
+- Git（選用）
+- `adb.exe`、`fastboot.exe`（Android Platform Tools）：`fastboot.exe` 放在專案
+  目錄或加入 PATH
+- 未修改過的 Stock `lk.img`，版本要和裝置目前 slot 上的韌體相同
+- 一把 RSA-2048 私鑰，存成專案目錄下的 `private.key`
+- 寫入 LK 的方式，二選一：
+  - BROM／Preloader：[mtkclient](https://github.com/bkerler/mtkclient) 或 SP Flash Tool
+  - 裝置上有 temp root shell
 
 ## 安裝
 
-第一次使用時執行：
+有 Git：
 
-```bat
-install_dependencies.bat
+```powershell
+git clone --recurse-submodules https://github.com/lokey0905/MiMTK-Unlocker.git
+cd MiMTK-Unlocker
+.\install_dependencies.bat
 ```
 
-也可以手動安裝：
+沒有 Git：在 GitHub 頁面按 **Code → Download ZIP**，解壓縮後在資料夾裡執行
+`.\install_dependencies.bat`。
 
-```bat
-py -3 -m pip install -r requirements.txt
+`install_dependencies.bat` 會安裝 Python 依賴和 `tools/lkpatcher`。
+`tools/lkpatcher` 是空的時候，有 Git 就用 submodule 拉；沒有 Git 或專案是
+ZIP 下載的，就用 Windows 內建的 `curl` 和 `tar` 直接從 GitHub 下載
+lkpatcher。
+
+## 產生私鑰
+
+還沒有私鑰的話，用 OpenSSL 產生一把：
+
+```powershell
+openssl genrsa -out private.key 2048
 ```
 
-## 執行
+沒有 OpenSSL 也可以直接用已安裝的 `cryptography`：
 
-將裝置切換到 Fastboot 模式並只連接一台裝置，然後執行：
-
-```bat
-run_unlock_min.bat
+```powershell
+py -3 -c "from cryptography.hazmat.primitives.asymmetric import rsa; from cryptography.hazmat.primitives import serialization as s; k=rsa.generate_private_key(65537,2048); open('private.key','wb').write(k.private_bytes(s.Encoding.PEM,s.PrivateFormat.TraditionalOpenSSL,s.NoEncryption()))"
 ```
 
-程式會依序執行下列檢查：
+私鑰不能設密碼。
 
-1. 尋找 `fastboot.exe`。
-2. 確認目前只連接一台 Fastboot 裝置。
-3. 讀取並顯示 SN 與 codename。
-4. 執行 `fastboot getvar unlocked` 檢查目前解鎖狀態。
-5. 只有明確讀到 `unlocked: no` 才會繼續。
-6. 優先使用 `fastboot oem get_token` 取得完整 Token；必要時退回 `fastboot getvar token`。
-7. 驗證 Token 的 Base64 格式。
-8. 驗證 `private.key` 是 2048-bit RSA 私鑰。
-9. 建立 PKCS#1 v1.5 type-1 encoded block，進行 raw RSA 私鑰運算。
-10. 使用私鑰內的公鑰參數進行本機還原驗證。
-11. 顯示風險及目標裝置資訊，等待操作者輸入 `yes`。
-12. 在真正送出命令前再次檢查 `unlocked` 狀態。
-13. 依序送出 `fastboot stage signature.bin` 與 `fastboot oem unlock`。
+## 使用
 
-## 解鎖狀態保護
+整個流程分四步：
 
-若回傳：
+1. 確認目前 slot
+2. 修補 LK
+3. 透過 BROM／Preloader 或 temp root 寫入 LK
+4. 進 Fastboot 執行解鎖
+
+下面的指令都以 `lk_a` 為例。
+
+### 1. 確認目前 slot
+
+開機狀態用 adb：
+
+```powershell
+adb shell getprop ro.boot.slot_suffix
+```
+
+在 Fastboot 模式：
+
+```powershell
+fastboot getvar current-slot
+```
+
+| 結果 | 要寫入的分區 |
+|---|---|
+| `_a` 或 `a` | `lk_a` |
+| `_b` 或 `b` | `lk_b` |
+| 沒有值／不支援 | `lk`（非 A/B 機型） |
+
+拿來修補的 Stock `lk.img` 要對應這個 slot 上的韌體版本。OTA 後兩個 slot
+的版本可能不同，別拿錯。
+
+### 2. 修補 LK
+
+```powershell
+py -3 .\xiaomi_unlock_min.py prepare "D:\ROM\images\lk.img"
+```
+
+腳本會從 `private.key` 導出公鑰，用 lkpatcher 替換公鑰並重建 cert2，產生：
 
 ```text
-unlocked: yes
+unlock-output/
+├─ lk-xiaomi-unlock.img          # 修補後的 LK
+└─ xiaomi-unlock-manifest.json   # Stock／修補後 LK 的大小、SHA-256、公鑰指紋
 ```
 
-程式會立即停止，不會取得 Token、不會產生新簽章，也不會重複傳送解鎖指令。
+輸入必須是未修改的 Stock LK。lkpatcher 找不到原廠公鑰時會回報
+`Stock RSA modulus must occur exactly once ... found 0`，通常代表這個 LK
+已經被修補過，或不是 Xiaomi 的 LK。
 
-若無法讀取 `unlocked`，或回傳值不是可辨識的 `yes/no`、`true/false`、`1/0`、`unlocked/locked`，程式同樣會停止。這是 fail-closed 設計，避免在狀態不明時繼續操作。
+| 選項 | 說明 |
+|---|---|
+| `--private-key FILE` | 從這把私鑰導出公鑰，預設 `private.key` |
+| `--public-key FILE` | 直接使用指定的 RSA-2048 公鑰 |
+| `-o`, `--output FILE` | 修補後 LK 的輸出路徑 |
+| `--manifest FILE` | manifest 路徑，要和修補後的 LK 放在同一個資料夾 |
+| `--cert-bypass` | `override`（預設）或 `wrap` |
+| `--force-output` | 覆寫既有的輸出 |
 
-## 人工確認
+### 3. 寫入修補後的 LK
 
-程式只接受完整輸入：
+#### 方式 A：BROM／Preloader（mtkclient）
 
-```text
-yes
+關機後按住音量鍵接上 USB，讓裝置進入 BROM 或 Preloader 模式，然後：
+
+```powershell
+python mtk.py w lk_a unlock-output\lk-xiaomi-unlock.img
 ```
 
-大小寫不拘，前後空白會被移除。其他輸入都會取消操作。
+用 SP Flash Tool 的話，在 scatter 裡只勾選 LK 分區、指定
+`unlock-output\lk-xiaomi-unlock.img`，用 Download Only 寫入。
 
-## 產生檔案
+較新的 Xiaomi 機型 BROM 可能需要 DA 授權，請依你的機型準備對應的 DA／
+auth 檔案。
 
-成功完成本機簽章後，程式會在專案目錄建立：
+#### 方式 B：temp root `dd`
 
-```text
-signature.bin
+```powershell
+adb push unlock-output\lk-xiaomi-unlock.img /data/local/tmp/lk-patched.img
+adb shell
 ```
 
-此檔案是目前裝置 Token 對應的 256-byte RSA 簽章。不要假設它可跨裝置或跨 Token 重複使用。
+在裝置上取得 root shell 後，先備份原本的 LK：
+
+```sh
+dd if=/dev/block/by-name/lk_a of=/data/local/tmp/lk-stock-backup.img
+chmod 0644 /data/local/tmp/lk-stock-backup.img
+```
+
+之後在電腦上用 `adb pull /data/local/tmp/lk-stock-backup.img` 拉回來保存。
+
+寫入：
+
+```sh
+dd if=/data/local/tmp/lk-patched.img of=/dev/block/by-name/lk_a bs=4096
+sync
+```
+
+剛寫完直接讀，可能讀到的是 page cache 裡的資料而不是 flash 上實際的內容，
+SHA-256 相符也可能是假陽性。重開機後再讀回一次比較穩妥（temp root 需要
+重新取得）：
+
+```sh
+head -c $(stat -c %s /data/local/tmp/lk-patched.img) /dev/block/by-name/lk_a | sha256sum
+sha256sum /data/local/tmp/lk-patched.img
+```
+
+兩個 SHA-256 一樣就是寫進去了，也會等於 prepare 印出的 `Patched SHA-256`。
+
+不想重開機的話，也可以用 `iflag=direct` 跳過快取直接讀 flash：
+
+```sh
+size=$(stat -c %s /data/local/tmp/lk-patched.img)
+dd if=/dev/block/by-name/lk_a bs=4096 count=$(( (size + 4095) / 4096 )) iflag=direct | head -c $size | sha256sum
+```
+
+`dd` 回報 `Invalid argument` 的話，代表這台裝置不支援這種讀法，改用重開機確認。
+
+找不到 `/dev/block/by-name/` 的話，改用
+`/dev/block/platform/bootdevice/by-name/`。
+
+**備註：當前 slot 的分區有保護**
+
+部分裝置會保護目前正在使用的 slot 分區。`dd` 寫不進去、重開後讀回的
+SHA-256 不符，或 `run_unlock_min.bat` 送出的簽章不被接受時，可能就是這個
+情況，需要額外處理。例如目前是 slot a，可以改寫入另一個 slot：
+
+```sh
+dd if=/data/local/tmp/lk-patched.img of=/dev/block/by-name/lk_b bs=4096
+sync
+```
+
+再進 Fastboot 切換到 b，從 b 的 LK 執行解鎖：
+
+```powershell
+adb reboot bootloader
+```
+
+```powershell
+fastboot set_active b
+```
+
+```powershell
+fastboot reboot bootloader
+```
+
+```powershell
+fastboot getvar current-slot
+```
+
+確認 `current-slot` 是 `b` 之後，照第 4 步執行 `.\run_unlock_min.bat`。
+
+- 這時修補用的 Stock LK 要對應 slot b 上的韌體版本，不是 slot a 的。
+- `set_active` 切換的是整個 Android slot，不只 LK；之後開機會用 slot b 的系統。
+- 上鎖狀態下能不能切換 slot 依裝置而定，目前觀察到的 MTK 機型都允許。
+
+### 4. 解鎖
+
+重開進 Fastboot：
+
+```powershell
+adb reboot bootloader
+```
+
+然後執行：
+
+```powershell
+.\run_unlock_min.bat
+```
+
+腳本會取得 Token、用 `private.key` 簽章並在本機驗證，輸入 `yes` 確認後執行
+`fastboot stage` + `fastboot oem unlock`。
+
+`unlock-output` 裡有 prepare 產生的 manifest 時，會先核對 `private.key` 和
+修補 LK 用的是同一把金鑰；沒有 manifest（例如 LK 是在別台電腦修補的）也能
+直接解鎖。
+
+解鎖會清除 userdata，請先備份。
+
+## 注意事項
+
+- Stock LK 必須和裝置目前 slot 的版本一致，否則寫入後可能無法開機。
+- 寫入前先確認能透過 BROM 刷回 Stock LK，LK 有問題時才救得回來。
+- 解鎖後若刷回官方 LK，官方公鑰無法驗證你的簽章，裝置可能回到鎖定狀態。
+- `private.key`、`signature.bin` 與映像檔都已列入 `.gitignore`，不要把私鑰
+  提交出去。
+
+## 測試
+
+```powershell
+py -3 -m unittest discover -s tests -v
+```

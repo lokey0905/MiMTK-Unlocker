@@ -3,11 +3,18 @@
 
 # signature and partition
 *.bin
+*.img
+*.pem
+*.py[cod]
+__pycache__/
+.ruff_cache/
 
 # unlock output
 /unlock-output
 
-# test file
-*test*
+# local legacy test files
+/run_unlock_test.bat
+/xiaomi_unlock_test.py
+/README.txt
 *.json
 README.txt

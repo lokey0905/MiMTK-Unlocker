@@ -1,0 +1,4 @@
+[submodule "tools/lkpatcher"]
+	path = tools/lkpatcher
+	url = https://github.com/lokey0905/lkpatcher.git
+	branch = master
